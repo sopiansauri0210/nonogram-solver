@@ -313,8 +313,66 @@ function solvePuzzle(p: Puzzle, cap: number): Int8Array {
     }
     return 1;
   };
+  const probeLines = (state: Int8Array): number => {
+    const LP_MAX = 0;
+    if (LP_MAX <= 0) return 1;
+    let changedAny = false;
+    for (let kind = 0; kind < 2; kind++) {
+      const n = kind === 0 ? p.h : p.w;
+      const len = kind === 0 ? p.w : p.h;
+      const clues = kind === 0 ? p.rows : p.cols;
+      for (let z = 0; z < n; z++) {
+        if (budgetExceeded) return 1;
+        let hasU = false;
+        for (let q = 0; q < len; q++) {
+          const v = kind === 0 ? state[z * p.w + q] : state[q * p.w + z];
+          if (v === U) { hasU = true; break; }
+        }
+        if (!hasU) continue;
+        for (let q = 0; q < len; q++) lineBuf[q] = kind === 0 ? state[z * p.w + q] : state[q * p.w + z];
+        const c = countPlacements(lineBuf, len, clues[z]);
+        if (c <= 1 || c > LP_MAX) continue;
+        const ps = enumPlacements(lineBuf, len, clues[z], LP_MAX);
+        if (!ps) continue;
+        const surv: Int8Array[] = [];
+        for (const mask of ps) {
+          const ng = state.slice();
+          for (let q = 0; q < len; q++) {
+            const idx = kind === 0 ? z * p.w + q : q * p.w + z;
+            ng[idx] = (mask & (1n << BigInt(q))) !== 0n ? F : E;
+          }
+          budgetExceeded = false;
+          const okP = propagate(p, ng, kind === 0 ? z : -1, kind === 0 ? -1 : z);
+          if (budgetExceeded) return 1;
+          if (okP) surv.push(ng);
+        }
+        if (surv.length === 0) return 0;
+        for (let i = 0; i < state.length; i++) {
+          if (state[i] !== U) continue;
+          const v0 = surv[0][i];
+          if (v0 === U) continue;
+          let all = true;
+          for (let s = 1; s < surv.length; s++) {
+            if (surv[s][i] !== v0) { all = false; break; }
+          }
+          if (all) { state[i] = v0; changedAny = true; }
+        }
+      }
+    }
+    if (changedAny) {
+      budgetExceeded = false;
+      const okP = propagate(p, state, -1, -1);
+      if (budgetExceeded) return 1;
+      if (!okP) return 0;
+    }
+    return changedAny ? 2 : 1;
+  };
 
+
+  let nNodes = 0, nPlaceBranch = 0, nCellBranch = 0, maxDepth = 0, nProbe = 0;
   const visit = (state: Int8Array, sr: number, sc: number, depth: number): boolean => {
+    nNodes++; if (depth > maxDepth) maxDepth = depth;
+    if (process.env.V_LOG === "1" && nNodes <= 200) console.error("  node d=" + depth + " work=" + (work - startWork));
     if (budgetExceeded || work >= workLimit) { budgetExceeded = true; return false; }
     if (!propagate(p, state, sr, sc)) return false;
     if (budgetExceeded) return false;
@@ -330,7 +388,7 @@ function solvePuzzle(p: Puzzle, cap: number): Int8Array {
       if (k0 > bestKnown) { bestKnown = k0; best = state.slice(); }
       if (s0) { best = state.slice(); return true; }
     }
-    if (depth === 0) {
+    if (depth <= 2) { nProbe++;
       const pr = probeRoot(state);
       if (DEBUG) {
         let kk = 0;
@@ -339,6 +397,8 @@ function solvePuzzle(p: Puzzle, cap: number): Int8Array {
       }
       if (pr === 0) return false;
       if (pr === 2) { best = state.slice(); bestKnown = p.w * p.h; return true; }
+      const lp = probeLines(state);
+      if (lp === 0) return false;
     }
     let known = 0;
     let solved = true;
@@ -370,13 +430,40 @@ function solvePuzzle(p: Puzzle, cap: number): Int8Array {
         if (pickKind < 0 || c < pickCount) { pickKind = kind; pickIdx = z; pickCount = c; }
       }
     }
-    if (pickKind >= 0 && pickCount <= 5000) {
+    if (process.env.V_LOG === "1" && nNodes <= 200) console.error("  pick d=" + depth + " kind=" + pickKind + " idx=" + pickIdx + " count=" + pickCount + " work=" + (work - startWork));
+    if (pickKind >= 0 && pickCount <= 5000) { nPlaceBranch++;
       const len = pickKind === 0 ? p.w : p.h;
       for (let q = 0; q < len; q++) lineBuf[q] = pickKind === 0 ? state[pickIdx * p.w + q] : state[q * p.w + pickIdx];
       const clues = pickKind === 0 ? p.rows[pickIdx] : p.cols[pickIdx];
       const ps = enumPlacements(lineBuf, len, clues, 5000);
       if (ps) {
-        for (const mask of ps) {
+        let orderedPs: bigint[] = ps;
+        const PP_MAX = 0;
+        const PP_DEPTH = 0;
+        if (PP_MAX > 0 && ps.length <= PP_MAX && depth <= PP_DEPTH) {
+          const scored: { m: bigint; kc: number }[] = [];
+          let ppBudget = false;
+          for (const mask of orderedPs) {
+            const ng = state.slice();
+            for (let q = 0; q < len; q++) {
+              const idx = pickKind === 0 ? pickIdx * p.w + q : q * p.w + pickIdx;
+              ng[idx] = (mask & (1n << BigInt(q))) !== 0n ? F : E;
+            }
+            budgetExceeded = false;
+            const okP = propagate(p, ng, pickKind === 0 ? pickIdx : -1, pickKind === 0 ? -1 : pickIdx);
+            if (budgetExceeded) { ppBudget = true; break; }
+            if (okP) {
+              let kc = 0;
+              for (let i = 0; i < ng.length; i++) if (ng[i] !== U) kc++;
+              scored.push({ m: mask, kc });
+            }
+          }
+          if (!ppBudget && scored.length > 0) {
+            scored.sort((a, b) => b.kc - a.kc);
+            orderedPs = scored.map((s) => s.m);
+          }
+        }
+        for (const mask of orderedPs) {
           const ng = state.slice();
           for (let q = 0; q < len; q++) {
             const idx = pickKind === 0 ? pickIdx * p.w + q : q * p.w + pickIdx;
@@ -388,6 +475,8 @@ function solvePuzzle(p: Puzzle, cap: number): Int8Array {
         return false;
       }
     }
+    if (process.env.V_LOG === "1" && nNodes <= 200) console.error("  cell-fallback d=" + depth + " work=" + (work - startWork));
+    nCellBranch++;
     // Fallback: branch on one unknown cell of the most constrained line.
     const rowU = new Int32Array(p.h);
     const colU = new Int32Array(p.w);
@@ -440,7 +529,10 @@ for (let i = 0; i < items.length; i++) {
   // Medium puzzles (<= 2500 cells) get a floor so a probe-heavy one is
   // never starved by the fair split; big puzzles only get leftovers.
   const cells = items[i].p.w * items[i].p.h;
-  if (cells <= 2500 && cap < 95000) cap = Math.min(95000, TOTAL_WORK - used);
+  const MED_FLOOR = 250000;
+  const BIG_CAP = 5000;
+  if (cells <= 2500 && cap < MED_FLOOR) cap = Math.min(MED_FLOOR, TOTAL_WORK - used);
+  if (cells > 2500 && BIG_CAP > 0 && cap > BIG_CAP) cap = BIG_CAP;
   const before = work;
   const g = solvePuzzle(items[i].p, cap);
   used += work - before;
